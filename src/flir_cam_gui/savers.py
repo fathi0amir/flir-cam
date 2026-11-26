@@ -74,8 +74,18 @@ def write_sidecar(path: Path, sidecar: Dict[str, Any]) -> None:
 # Per-frame metadata table (Parquet)
 # ---------------------------------------------------------------------------
 
-FRAME_TABLE_SUFFIX = ".frames.parquet"
+FRAME_TABLE_SUFFIX = "_frames_params.parquet"
 FRAME_TABLE_FORMAT = "parquet"
+
+
+def metadata_sidecar_path(path: Path) -> Path:
+    """Return the metadata sidecar name without the image extension.
+
+    For example, ``image.tiff`` uses ``image_params.json`` rather than
+    ``image.tiff.json``.
+    """
+    path = Path(path)
+    return path.with_name(f"{path.stem}_params.json")
 
 #: Per-frame keys that are identical for every frame of a recording (or that
 #: already live in the sidecar's global ``file`` / ``camera_settings``), so they
@@ -89,11 +99,12 @@ GLOBAL_FRAME_KEYS = frozenset({
 
 
 def frame_table_path(sidecar_path: Path) -> Path:
-    """Where the frame table lives for a sidecar: ``x.h5.json`` ->
-    ``x.h5.frames.parquet`` (``sequence.json`` -> ``sequence.frames.parquet``)."""
+    """Where the frame table lives for a sidecar: ``seq_params.json`` ->
+    ``seq_frames_params.parquet`` (``sequence.json`` ->
+    ``sequence_frames_params.parquet``)."""
     sidecar_path = Path(sidecar_path)
     name = sidecar_path.name
-    stem = name[:-len(".json")] if name.endswith(".json") else name
+    stem = name[:-len("_params.json")] if name.endswith("_params.json") else sidecar_path.stem
     return sidecar_path.with_name(stem + FRAME_TABLE_SUFFIX)
 
 
@@ -234,7 +245,7 @@ def save_raw_with_sidecar(
     """Save raw pixel binary + a sidecar holding every setting for that image."""
     path = Path(path)
     write_raw(path, arr)
-    sidecar_path = path.with_suffix(path.suffix + ".json")
+    sidecar_path = metadata_sidecar_path(path)
     table = write_frame_metadata(sidecar_path, [frame_meta])
     write_sidecar(
         sidecar_path,
@@ -280,7 +291,7 @@ def save_hdf5(
             for key, value in flatten_settings(camera_settings).items():
                 f.attrs[f"cam/{key}"] = value
     if include_sidecar:
-        sidecar_path = path.with_suffix(path.suffix + ".json")
+        sidecar_path = metadata_sidecar_path(path)
         table = write_frame_metadata(sidecar_path, [frame_meta])
         write_sidecar(
             sidecar_path,
@@ -338,7 +349,7 @@ def save_hdf5_sequence(
             for key, value in flatten_settings(camera_settings).items():
                 f.attrs[f"cam/{key}"] = value
     # Per-frame metadata goes to a columnar table beside the JSON sidecar.
-    sidecar_path = path.with_suffix(path.suffix + ".json")
+    sidecar_path = metadata_sidecar_path(path)
     table = write_frame_metadata(sidecar_path, frame_meta_list)
     write_sidecar(sidecar_path, build_sidecar(
         image_info={
@@ -370,7 +381,7 @@ def _save_array_with_sidecar(path: Path, arr: np.ndarray, *, kind: str,
     path = Path(path)
     image = arr[0] if frames is not None and arr.ndim >= 3 else arr
     height, width, channels = frame_geometry(image)
-    sidecar_path = path.with_suffix(path.suffix + ".json")
+    sidecar_path = metadata_sidecar_path(path)
     table = write_frame_metadata(sidecar_path, _normalise_frames(frame_meta))
     write_sidecar(sidecar_path, build_sidecar(
         image_info={"name": path.name, "type": kind, "width": width,
@@ -538,7 +549,7 @@ def save_zarr(
     _zarr_attrs(group, pixel_format=pixel_format, camera_settings=camera_settings,
                 display_settings=display_settings, frame_meta=frame_meta, array=z)
     if include_sidecar:
-        sidecar_path = path.with_suffix(path.suffix + ".json")
+        sidecar_path = metadata_sidecar_path(path)
         table = write_frame_metadata(sidecar_path, [frame_meta])
         write_sidecar(
             sidecar_path,
@@ -596,7 +607,7 @@ def save_zarr_sequence(
     # more: a few thousand frames turned zarr.json into megabytes of JSON.
     _zarr_attrs(group, pixel_format=pixel_format, camera_settings=camera_settings,
                 display_settings=display_settings, frame_meta=None, array=z)
-    sidecar_path = path.with_suffix(path.suffix + ".json")
+    sidecar_path = metadata_sidecar_path(path)
     table = write_frame_metadata(sidecar_path, [dict(m or {}) for m in metas])
     write_sidecar(
         sidecar_path,
@@ -629,3 +640,6 @@ def flatten_settings(tree: Dict[str, Any], prefix: str = "") -> Dict[str, str]:
         elif node.get("readable"):
             flat[f"{prefix}{name}"] = str(node.get("value", ""))
     return flat
+
+
+

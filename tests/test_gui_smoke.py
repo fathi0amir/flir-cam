@@ -105,7 +105,8 @@ def test_demo_records_raw_sequence(qapp, tmp_path):
     from flir_cam_gui import savers
     from flir_cam_gui.frame_reader import describe_source
     assert sidecar["frame_metadata"]["rows"] == 4
-    rows = savers.read_frame_table(folder / "sequence.frames.parquet")
+    rows = savers.read_frame_table(
+        savers.frame_table_path(folder / "sequence.json"))
     assert [r["file"] for r in rows] == [f.name for f in frames]
     assert len(rows) == 4 and "frame_id" in rows[0]
     info = describe_source(folder)
@@ -504,10 +505,10 @@ def test_clear_frame_keeps_the_widget_layout(qapp):
     assert view.clear.__func__ is LiveViewWidget.clear_frame
     meta = {"width": 10, "height": 8, "pixel_format": "Mono16"}
     view.show_frame(np.zeros((8, 10), dtype=np.uint16), meta)
-    assert len(view.ci.items) == 3          # image plot + 2 profile plots
+    assert len(view.ci.items) == 4          # image, 2 profiles, intensity ruler
     view.clear_frame()
     assert view._arr is None
-    assert len(view.ci.items) == 3
+    assert len(view.ci.items) == 4
     view.show_frame(np.ones((8, 10), dtype=np.uint16), meta)
     assert view.displayed_size == (10, 8)
 
@@ -660,12 +661,12 @@ def test_sidecar_written_for_demo_save(tmp_path):
     arr, meta = worker._make_frame()
     path = worker._save_current(str(tmp_path / "frame"), "raw", arr, meta, True)
     assert path.exists()
-    sidecar_path = Path(str(path) + ".json")
+    from flir_cam_gui import savers
+    sidecar_path = savers.metadata_sidecar_path(path)
     sc = json.loads(sidecar_path.read_text(encoding="utf-8"))
     assert sc["camera_settings"]["camera"]["__type__"] == "category"
     # per-frame attributes live in the parquet table, not in the JSON
     assert sc["frame_metadata"]["format"] == "parquet"
-    from flir_cam_gui import savers
     rows = savers.read_frame_table(savers.frame_table_path(sidecar_path))
     assert rows[0]["frame_id"] == meta["frame_id"]
 

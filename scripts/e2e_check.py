@@ -118,11 +118,12 @@ def stage_files():
 
     raw = out / "frame_a.raw"
     assert raw.stat().st_size == 6291456, raw.stat().st_size
-    side = json.loads((out / "frame_a.raw.json").read_text())
+    from flir_cam_gui.savers import (frame_table_path, metadata_sidecar_path,
+                                     read_frame_table)
+    sidecar_path = metadata_sidecar_path(out / "frame_a.raw")
+    side = json.loads(sidecar_path.read_text())
     assert set(side) >= {"file", "frame_metadata", "camera_settings", "saved_at_utc"}
     # schema 2: the JSON is global-only, per-frame rows are in the parquet table
-    from flir_cam_gui.savers import frame_table_path, read_frame_table
-    sidecar_path = out / "frame_a.raw.json"
     assert side["schema"] == 2
     assert side["frame_metadata"]["format"] == "parquet"
     assert "host_timestamp_s" not in sidecar_path.read_text()
@@ -139,12 +140,13 @@ def stage_files():
     assert side["file"]["width"] == 1536 and side["file"]["height"] == 2048
     cam_settings = json.dumps(side["camera_settings"])
     assert "AcquisitionMode" in cam_settings and "ExposureTime" in cam_settings
-    zarr_sc = json.loads((out / "frame_c.zarr.json").read_text())
+    zarr_sc = json.loads(metadata_sidecar_path(out / "frame_c.zarr").read_text())
     assert zarr_sc["file"]["compressor"]["cname"] == "zstd"
     assert zarr_sc["file"]["compressor"]["clevel"] == 2
-    seq_sc = json.loads((out / "seq.zarr.json").read_text())
+    seq_sc = json.loads(metadata_sidecar_path(out / "seq.zarr").read_text())
     assert seq_sc["file"]["frames"] == 6
-    seq_rows = read_frame_table(frame_table_path(out / "seq.zarr.json"))
+    seq_rows = read_frame_table(
+        frame_table_path(metadata_sidecar_path(out / "seq.zarr")))
     assert len(seq_rows) == 6, len(seq_rows)
 
     # Live view orientation: the displayed frame is 1536 x 2048 (portrait).
@@ -309,7 +311,8 @@ def stage_reader():
     # The streamed (chunked, off-thread) recording — must read identically.
     stream_path = out / "seq_stream.hdf5"
     assert stream_path.exists(), stream_path
-    assert (out / "seq_stream.hdf5.json").exists()
+    from flir_cam_gui.savers import metadata_sidecar_path as sidecar_of
+    assert sidecar_of(stream_path).exists()
     assert win.open_in_reader(str(stream_path)) is True
     wait_for(lambda: tab.view._arr is not None, what="streamed stack frame 0")
     assert tab.frame_count() == 6, ("streamed", tab.frame_count())

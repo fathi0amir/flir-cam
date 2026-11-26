@@ -29,6 +29,12 @@ A comprehensive Python GUI for **FLIR Spinnaker cameras** (PySpin), built with
   camera node* (integer/float/boolean/enumeration/string editors, command
   execution buttons), including the transport-layer (stream) node map.
   Values refresh periodically live (temperature, counters, etc.).
+- **Favorite settings** — every feature row carries a checkbox. Ticking one
+  collects that attribute in the *Favorite settings* pane below the tree, with
+  the same live value and editor, so the handful of parameters that matter sit
+  in one small window instead of the full feature tree. Favorites survive a
+  tree refresh (the tick is re-applied) and are polled first; commands get no
+  checkbox because they are actions, not settings.
 - **Save the last frame several ways**:
   - `raw` binary plus a **JSON sidecar** with *every setting for that image*
     (full node-map snapshot, display settings) and a Parquet table with the
@@ -41,7 +47,7 @@ A comprehensive Python GUI for **FLIR Spinnaker cameras** (PySpin), built with
 - **Record sequences**: N frames into one **HDF5** file (`/images`, LZF
   compressed, chunked), one **Zarr** store (frames stacked on axis 0, one
   Blosc chunk per frame), or a folder of raw frames + `sequence.json` sidecar.
-  Every sequence writes its per-frame metadata to `<name>.frames.parquet`
+  Every sequence writes its per-frame metadata to `<name>_frames_params.parquet`
   (columnar, one row per frame) next to the JSON sidecar. Frames are handed to
   a writer thread as they arrive, so saving never stalls acquisition, and the
   **Recording** group shows a progress bar with the frames still to capture.
@@ -125,7 +131,9 @@ hardware, and saturation fraction is reported in frame metadata.
    dragging anywhere else pans the view as usual, and `Reset View` refits the
    frame.
 4. Adjust any node in the *Camera features* tree; read-only values refresh
-   every few seconds (and instantly after you write a value).
+   every few seconds (and instantly after you write a value). Tick the
+   checkbox of the settings you care about to mirror them (and edit them) in
+   the *Favorite settings* pane underneath.
 5. **Saved images** tab — *Open file...* for a `.raw`/`.h5`/`.hdf5` (or its
    `.json` sidecar) and *Open folder...* for a Zarr store or a folder of raw
    frames. Play/pause, drag the scrubber, or step with `|< < > >|`; the frame
@@ -161,7 +169,8 @@ hardware, and saturation fraction is reported in frame metadata.
    (`.raw`, `.h5`, `.zarr`, `.npy`, `.tiff`, or `_seq` for a raw sequence) and
    the line below previews both targets. Nothing is overwritten: an existing
    name gets `_001`, `_002`, ... instead. When it saves an
-   image it **always writes a sidecar** (`<name>.json`) with the *global*
+   image it **always writes a sidecar** (`<name>_params.json`, e.g.
+   `frame.raw` → `frame_params.json`) with the *global*
    attributes:
    - `camera_settings` — full node maps (camera + stream),
    - `file` — geometry, dtype, byte order, byte count,
@@ -170,16 +179,17 @@ hardware, and saturation fraction is reported in frame metadata.
 
    Per-frame attributes (frame ID, device/host timestamps, saturation, and
    the raw file name for raw sequences) are **not** stored in the JSON: they go
-   to a columnar **Parquet table beside it** — `<name>.json` →
-   `<name>.frames.parquet` (`sequence.json` → `sequence.frames.parquet` for raw
-   sequences). One row per frame, `frame_index` first:
+   to a columnar **Parquet table beside it** — `frame_params.json` →
+   `frame_frames_params.parquet`, `seq.h5` → `seq_frames_params.parquet`
+   (`sequence.json` → `sequence_frames_params.parquet` for raw sequences).
+   One row per frame, `frame_index` first:
 
    ```python
    import pyarrow.parquet as pq
-   t = pq.read_table("seq.h5.frames.parquet")
+   t = pq.read_table("seq_frames_params.parquet")
    print(t.column_names)            # frame_index, frame_id, host_timestamp_s, ...
    print(t.column("host_timestamp_s").to_pylist()[:3])
-   # or with DuckDB: SELECT frame_id, host_timestamp_s FROM 'seq.h5.frames.parquet'
+   # or with DuckDB: SELECT frame_id, host_timestamp_s FROM 'seq_frames_params.parquet'
    ```
 
    Values that are identical for every frame of a recording (`camera_model`,
@@ -200,9 +210,9 @@ Parquet table with one **row per frame**.
 
 | data | file name |
 |---|---|
-| JSON sidecar | `<name>.json` — `frame.raw.json`, `seq.h5.json`, `seq.zarr.json`, … |
-| frame table | `<name>.frames.parquet` — `frame.raw.frames.parquet`, `seq.h5.frames.parquet`, … |
-| raw sequence | `sequence.json` + `sequence.frames.parquet` inside the `_seq` folder |
+| JSON sidecar | `<name>_params.json` — `frame_params.json`, `seq_params.json`, … |
+| frame table | `<name>_frames_params.parquet` — `frame_frames_params.parquet`, `seq_frames_params.parquet`, … |
+| raw sequence | `sequence.json` + `sequence_frames_params.parquet` inside the `_seq` folder |
 
 #### JSON sidecar (`schema: 2`)
 
@@ -222,7 +232,7 @@ Top-level keys (values abridged):
     "width": 1536, "height": 2048, "channels": 1,
     "dtype": "uint16", "frames": 3, "pixel_format": "Mono16"
   },
-  "frame_metadata": {"format": "parquet", "file": "seq.h5.frames.parquet", "rows": 3},
+  "frame_metadata": {"format": "parquet", "file": "seq_frames_params.parquet", "rows": 3},
   "camera_settings": {"camera": {"__type__": "category", "...": "..."},
                        "stream": {"__type__": "category", "...": "..."}},
   "display_settings": {"palette": "grayscale", "follow_mouse": false,
@@ -320,7 +330,7 @@ in `file` / `camera_settings`): `camera_model`, `sensor`, `bit_depth`, `width`,
 ```python
 import pyarrow.parquet as pq
 
-t = pq.read_table("seq.h5.frames.parquet")
+t = pq.read_table("seq_frames_params.parquet")
 print(t.schema)
 print(t.to_pandas().head())     # or: t.to_pylist()
 ```
@@ -334,7 +344,7 @@ The easiest way is the **Saved images** tab in the GUI. To do it in Python:
 
 ```python
 import numpy as np, json, pathlib
-meta = json.loads(pathlib.Path("frame.raw.json").read_text())["file"]
+meta = json.loads(pathlib.Path("frame_params.json").read_text())["file"]
 arr = np.fromfile("frame.raw", dtype=np.dtype(meta["dtype"])
                   ).reshape(meta["height"], meta["width"])
 ```
@@ -368,3 +378,4 @@ signals, so camera nodes are never touched from the UI thread. Stack reading
 (`src/flir_cam_gui/frame_reader.py`) keeps HDF5/Zarr handles open but reads a
 single frame per request, so a 10 000 frame stack costs the same as a 10 frame
 one.
+

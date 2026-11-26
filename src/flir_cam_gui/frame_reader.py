@@ -71,8 +71,10 @@ def describe_source(path: str | Path) -> SequenceInfo:
     sequence directory, or the JSON sidecar written next to any of those.
     """
     p = Path(path)
-    if str(p).lower().endswith(".json"):
-        # A sidecar describes the data file it sits next to.
+    if str(p).lower().endswith("_params.json"):
+        p = p.with_name(p.name[:-len("_params.json")])
+    elif str(p).lower().endswith(".json"):
+        # A legacy sidecar describes the data file it sits next to.
         p = Path(str(p)[: -len(".json")])
         if not p.exists() and p.name == "sequence":
             p = p.parent          # a raw sequence folder's 'sequence.json'
@@ -84,9 +86,14 @@ def describe_source(path: str | Path) -> SequenceInfo:
 
 
 def _read_sidecar(path: Path) -> Dict[str, Any]:
-    sidecar = Path(str(path) + ".json")
+    from .savers import metadata_sidecar_path
+    sidecar = metadata_sidecar_path(path)
     if not sidecar.exists():
-        return {}
+        legacy = Path(str(path) + ".json")
+        if legacy.exists():
+            sidecar = legacy
+        else:
+            return {}
     try:
         data = json.loads(sidecar.read_text(encoding="utf-8"))
     except Exception:
@@ -837,3 +844,4 @@ class FrameReaderTab(QWidget):
         if self._loader is not None:
             self._loader.close()
         super().closeEvent(event)
+

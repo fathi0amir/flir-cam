@@ -77,7 +77,8 @@ def test_colour_raw_sidecar_keeps_frame_geometry(tmp_path):
     p = savers.save_raw_with_sidecar(tmp_path / "rgb.raw", arr,
                                      pixel_format="RGB8Packed", frame_meta={},
                                      camera_settings={})
-    sidecar = json.loads(Path(str(p) + ".json").read_text(encoding="utf-8"))
+    sidecar = json.loads(
+        savers.metadata_sidecar_path(p).read_text(encoding="utf-8"))
     assert (sidecar["file"]["width"], sidecar["file"]["height"],
             sidecar["file"]["channels"]) == (8, 6, 3)
     info = describe_source(p)

@@ -40,14 +40,15 @@ def test_raw_and_sidecar(tmp_path: Path):
     assert len(raw) == arr.nbytes
     back = np.frombuffer(raw, dtype=arr.dtype).reshape(6, 8)
     assert np.array_equal(back, arr)
-    sidecar = json.loads(Path(str(out) + ".json").read_text(encoding="utf-8"))
+    sidecar_path = savers.metadata_sidecar_path(out)
+    sidecar = json.loads(sidecar_path.read_text(encoding="utf-8"))
     assert sidecar["file"]["dtype"] == "uint16"
     assert sidecar["file"]["width"] == 8 and sidecar["file"]["height"] == 6
     assert sidecar["file"]["bytes"] == arr.nbytes
     assert sidecar["schema"] == 2
     assert sidecar["frame_metadata"]["format"] == "parquet"
     assert sidecar["frame_metadata"]["rows"] == 1
-    rows = savers.read_frame_table(Path(str(out) + ".frames.parquet"))
+    rows = savers.read_frame_table(savers.frame_table_path(sidecar_path))
     assert rows[0]["frame_id"] == 7
     assert "saved_at_utc" in sidecar
     assert sidecar["display_settings"]["palette"] == "grayscale"
@@ -74,7 +75,7 @@ def test_hdf5_single(tmp_path: Path):
         cam_attrs = {k: v for k, v in f.attrs.items() if k.startswith("cam/")}
         assert "cam/camera/AcquisitionControl/ExposureTime" in cam_attrs
         assert "12000.0" in str(cam_attrs["cam/camera/AcquisitionControl/ExposureTime"])
-    sc = json.loads(Path(str(out) + ".json").read_text(encoding="utf-8"))
+    sc = json.loads(savers.metadata_sidecar_path(out).read_text(encoding="utf-8"))
     assert sc["file"]["type"] == "hdf5_single"
 
 
@@ -90,13 +91,13 @@ def test_hdf5_sequence(tmp_path: Path):
         assert dset.shape == (3, 4, 5)
         assert list(dset[2].ravel()) == [2] * 20
         assert f["metadata"].attrs["frame_count"] == 3
-    sc_path = out.with_suffix(out.suffix + ".json")
+    sc_path = savers.metadata_sidecar_path(out)
     sidecar = json.loads(sc_path.read_text(encoding="utf-8"))
     assert sidecar["file"]["frames"] == 3
+    table_path = savers.frame_table_path(sc_path)
     assert sidecar["frame_metadata"] == {"format": "parquet",
-                                         "file": "seq.hdf5.frames.parquet",
-                                         "rows": 3}
-    rows = savers.read_frame_table(out.with_name("seq.hdf5.frames.parquet"))
+                                         "file": table_path.name, "rows": 3}
+    rows = savers.read_frame_table(table_path)
     assert [r["frame_index"] for r in rows] == [0, 1, 2]
     assert rows[1]["frame_id"] == 1
 
@@ -131,11 +132,12 @@ def test_zarr_single(tmp_path: Path):
     assert meta["attributes"]["pixel_format"] == "Mono16"
     cam_json = meta["attributes"]["camera_settings_json"]
     assert "AcquisitionControl" in cam_json and "ExposureTime" in cam_json and "12000.0" in cam_json
-    side = json.loads(Path(str(out) + ".json").read_text(encoding="utf-8"))
+    side_path = savers.metadata_sidecar_path(out)
+    side = json.loads(side_path.read_text(encoding="utf-8"))
     assert side["file"]["type"] == "zarr_single"
     assert side["file"]["compressor"] == {"name": "blosc", "cname": "zstd",
                                           "clevel": 3, "shuffle": "shuffle"}
-    table = savers.frame_table_path(Path(str(out) + ".json"))
+    table = savers.frame_table_path(side_path)
     assert savers.read_frame_table(table)[0]["frame_id"] == 7
 
 
@@ -155,7 +157,7 @@ def test_zarr_sequence(tmp_path: Path):
     assert np.array_equal(dset[2], np.full((4, 5), 2, dtype=np.uint8))
     meta = savers.zarr_store_meta(out)
     assert meta["chunk_grid"]["configuration"]["chunk_shape"] == [1, 4, 5]
-    side = json.loads(Path(str(out) + ".json").read_text(encoding="utf-8"))
+    side = json.loads(savers.metadata_sidecar_path(out).read_text(encoding="utf-8"))
     assert side["file"]["frames"] == 4
     assert side["file"]["compressor"]["cname"] == "lz4"
 
@@ -169,7 +171,7 @@ def test_sidecar_holds_globals_only_and_frames_go_to_parquet(tmp_path: Path):
              for i in range(4)]
     out = savers.save_hdf5_sequence(tmp_path / "seq.h5", frames, metas,
                                     pixel_format="Mono16", camera_settings=SETTINGS)
-    sidecar_path = out.with_suffix(out.suffix + ".json")
+    sidecar_path = savers.metadata_sidecar_path(out)
     text = sidecar_path.read_text(encoding="utf-8")
     sidecar = json.loads(text)
 
@@ -177,7 +179,8 @@ def test_sidecar_holds_globals_only_and_frames_go_to_parquet(tmp_path: Path):
     assert sidecar["schema"] == 2
     assert "host_timestamp_s" not in text and "exposure_time_us" not in text
     assert sidecar["frame_metadata"] == {
-        "format": "parquet", "file": "seq.h5.frames.parquet", "rows": 4}
+        "format": "parquet",
+        "file": savers.frame_table_path(sidecar_path).name, "rows": 4}
 
     from flir_cam_gui.frame_reader import describe_source
     info = describe_source(out)
@@ -208,8 +211,8 @@ def test_realistic_frame_meta_drops_every_global_column(tmp_path: Path):
              for i in range(2)]
     out = savers.save_hdf5_sequence(tmp_path / "real.h5", frames, metas,
                                     pixel_format="Mono12", camera_settings=SETTINGS)
-    rows = savers.read_frame_table(savers.frame_table_path(
-        out.with_suffix(out.suffix + ".json")))
+    rows = savers.read_frame_table(
+        savers.frame_table_path(savers.metadata_sidecar_path(out)))
     assert set(rows[0]) == {"frame_index", "frame_id", "device_timestamp_ns",
                             "host_timestamp_s", "saturated_fraction"}
     assert [r["frame_id"] for r in rows] == [0, 1]
@@ -224,7 +227,7 @@ def test_frame_table_is_small_next_to_equivalent_json(tmp_path: Path):
              for i in range(n)]
     out = savers.save_hdf5_sequence(tmp_path / "big.h5", frames, metas,
                                     pixel_format="Mono8", camera_settings=SETTINGS)
-    sidecar_path = out.with_suffix(out.suffix + ".json")
+    sidecar_path = savers.metadata_sidecar_path(out)
     sidecar = json.loads(sidecar_path.read_text(encoding="utf-8"))
     assert sidecar_path.stat().st_size < 5000          # ~2 KB, was ~250 KB
     assert sidecar["frame_metadata"]["rows"] == n

@@ -28,6 +28,7 @@ from typing import Optional, Tuple
 
 import numpy as np
 import pyqtgraph as pg
+from PyQt6 import QtCore, QtGui
 from PyQt6.QtCore import Qt, QTimer, pyqtSignal
 
 PALETTES = ("grayscale", "viridis", "inferno", "plasma", "turbo", "magma", "hot")
@@ -58,7 +59,18 @@ _HOVER_INTERVAL_MS = 15
 _GRAB_PIXELS = 8
 #: fixed axis sizes (device independent px) that keep the plots aligned
 _AXIS_W = 58
-_AXIS_H = 26
+#: height of a horizontal axis: the tick labels *and* the axis title, with a
+#: little air above and below them (a smaller band makes the two overlap)
+_AXIS_H = 48
+#: gap (px) between an axis line and its tick labels
+_AXIS_TICK_OFFSET = 6
+#: band of the profile's intensity axis: just the downward ticks (its values
+#: stand on the line, inside the empty cell above the profile)
+_RULER_AXIS_H = 12
+#: length of those ticks, pointing down from the axis line
+_TICK_LEN = 5
+#: width of the band that carries the vertical profile's axis title
+_TITLE_W = 24
 
 
 def apply_orientation(arr: np.ndarray, name: str) -> np.ndarray:
@@ -76,6 +88,100 @@ def apply_orientation(arr: np.ndarray, name: str) -> np.ndarray:
         # trailing colour axis where it is).
         return np.swapaxes(arr, 0, 1)
     return arr
+
+
+class _UprightTickAxis(pg.AxisItem):
+    """Bottom axis whose tick values stand upright (rotated 90°) on the line.
+
+    pyqtgraph 0.14 has no ``tickTextRotate`` style, so the axis line, the
+    downward ticks and the grid come from :class:`~pyqtgraph.AxisItem` (with its
+    own values turned off) and the values are painted here, reading
+    bottom-to-top.  Upright, a value needs a few pixels of width instead of a
+    whole number, so every tick of a narrow profile stays legible.
+
+    The values sit above the line -- outside this item's own box -- so
+    :meth:`boundingRect` reserves that space for them.
+    """
+
+    def __init__(self):
+        super().__init__("bottom")
+        self.setStyle(showValues=False)
+        self._space = None
+
+    def _label_space(self) -> float:
+        """Room (px) the upright values need above the axis line."""
+        if self._space is None:
+            width = self.mapRectFromParent(self.geometry()).width()
+            metrics = QtGui.QFontMetricsF(self.style["tickFont"] or self.font())
+            longest = max((metrics.horizontalAdvance(text)
+                           for _value, text in self._tick_labels(width)), default=0.0)
+            self._space = (longest + 1.0 + float(self.style["tickTextOffset"][1])
+                           if longest else 0.0)
+        return self._space
+
+    def _tick_labels(self, width: float) -> list[tuple[float, str]]:
+        """``(value, text)`` for the major ticks only.
+
+        The minor levels have to be skipped: their strings are not always
+        empty, and drawn upright they would land between the values.
+        """
+        lo, hi = self.range
+        if hi <= lo or width <= 0:      # not laid out yet, or nothing to show
+            return []
+        levels = self.tickValues(lo, hi, width)
+        if not levels:
+            return []
+        spacing, values = levels[0]
+        strings = self.tickStrings(
+            values, self.autoSIPrefixScale * self.scale, spacing)
+        return [(value, text) for value, text in zip(values, strings) if text]
+
+    def boundingRect(self):
+        rect = super().boundingRect()
+        rect.setTop(rect.top() - self._label_space())
+        return rect
+
+    def setRange(self, mn, mx):
+        super().setRange(mn, mx)
+        self._space = None          # the values change with the axis range
+        self.prepareGeometryChange()
+
+    def resizeEvent(self, ev=None):
+        super().resizeEvent(ev)
+        self._space = None
+
+    def paint(self, p, opt, widget):
+        super().paint(p, opt, widget)   # axis line, ticks and grid
+        lo, hi = self.range
+        bounds = self.mapRectFromParent(self.geometry())
+        width = bounds.width()
+        if hi <= lo or width <= 0:
+            return
+        font = self.style["tickFont"] or self.font()
+        metrics = QtGui.QFontMetricsF(font)
+        # A value is painted bottom-to-top, so `end` is where its lowest glyph
+        # starts: just above the axis line.
+        end = bounds.top() - float(self.style["tickTextOffset"][1])
+        thickness = metrics.height()
+        p.save()
+        p.setFont(font)
+        p.setPen(self.textPen())
+        p.setClipRect(self.boundingRect().toAlignedRect())
+        for value, text in self._tick_labels(width):
+            x = (value - lo) * width / float(hi - lo)
+            if x < 0.0 or x > width:
+                continue
+            length = metrics.horizontalAdvance(text) + 1.0
+            p.save()
+            p.translate(x, end)
+            p.rotate(-90)  # reads bottom-to-top
+            p.drawText(
+                QtCore.QRectF(0.0, -thickness / 2.0, length, thickness),
+                int(QtCore.Qt.AlignmentFlag.AlignLeft
+                    | QtCore.Qt.AlignmentFlag.AlignVCenter),
+                text)
+            p.restore()
+        p.restore()
 
 
 class _HoverImage(pg.ImageItem):
@@ -136,7 +242,9 @@ class LiveViewWidget(pg.GraphicsLayoutWidget):
         # Fixed axis sizes keep the three plot areas exactly aligned, so the
         # linked profile plots line up with the image pixels.
         self.image_plot.getAxis("left").setWidth(_AXIS_W)
-        self.image_plot.getAxis("bottom").setHeight(_AXIS_H)
+        image_bottom = self.image_plot.getAxis("bottom")
+        image_bottom.setHeight(_AXIS_H)
+        image_bottom.setStyle(tickTextOffset=_AXIS_TICK_OFFSET)
         # Row 0 of the array is drawn at the top of the plot.
         self.image_plot.invertY(True)
         self.image_plot.getViewBox().disableAutoRange()
@@ -178,11 +286,53 @@ class LiveViewWidget(pg.GraphicsLayoutWidget):
         self.right.setYLink(self.image_plot)
         self.right.setMouseEnabled(x=False, y=True)
         self.right.getViewBox().enableAutoRange(axis="x")
-        self.right.getAxis("bottom").setHeight(_AXIS_H)
         self.right.hideAxis("left")  # the image plot already labels Pixel Y
+        self.right.hideAxis("top")
+        # The bottom axis stays as a blank band of exactly the image's Pixel X
+        # height: both view boxes then start and end at the same y, so the
+        # profile keeps lining up with the image rows.  Its intensity values
+        # are painted by the ruler above (see below).
+        profile_bottom = self.right.getAxis("bottom")
+        profile_bottom.setHeight(_AXIS_H)
+        profile_bottom.setStyle(showValues=False)
         self._right_curve = self.right.plot([], pen=pg.mkPen("#e879f9", width=2))
-        self.right.setLabel("bottom", "Intensity (col)")
+        # Vertical title on the outer edge, like the image's Pixel Y.  The
+        # right axis carries the title only: its values are pixel rows, which
+        # the image already labels.
+        profile_right = self.right.getAxis("right")
+        profile_right.setStyle(showValues=False)
+        profile_right.setWidth(_TITLE_W)
+        self.right.setLabel("right", "Intensity (col)")
         self.right.showGrid(x=True, y=True, alpha=0.3)
+
+        # --- intensity ruler above the profile -------------------------------
+        # The empty cell above the profile column carries the intensity scale,
+        # with its values turned upright: the column is far too narrow for a
+        # row of "0.2 0.4 ...", which is what used to run into the axis title.
+        # It is a separate plot so the values can sit above the profile without
+        # shortening the profile's view box; its x range is linked to the
+        # profile's, and both plots reserve the same side band, so the values
+        # line up with the curve below.
+        self.intensity_ruler = self.addPlot(row=0, col=2)
+        ruler = self.intensity_ruler
+        ruler.setMenuEnabled(False)
+        ruler.hideButtons()
+        for side in ("left", "top"):
+            ruler.hideAxis(side)
+        # Margin instead of a side axis, so the ruler's plotting area is exactly
+        # as wide as the profile's and a value sits over the column it belongs
+        # to.
+        ruler.layout.setContentsMargins(1, 1, 1 + _TITLE_W, 1)
+        ruler.setMouseEnabled(x=False, y=False)
+        intensity_axis = _UprightTickAxis()
+        intensity_axis.setHeight(_RULER_AXIS_H)
+        intensity_axis.setStyle(tickTextOffset=_AXIS_TICK_OFFSET,
+                                tickLength=_TICK_LEN)  # positive: points down
+        # The values are drawn above the line, over the ruler's empty view box,
+        # so the axis has to paint on top of it.
+        intensity_axis.setZValue(5)
+        ruler.setAxisItems({"bottom": intensity_axis})
+        ruler.setXLink(self.right)
 
         self.ci.layout.setRowStretchFactor(0, 1)
         self.ci.layout.setRowStretchFactor(1, 6)

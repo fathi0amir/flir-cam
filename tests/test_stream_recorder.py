@@ -53,7 +53,7 @@ def test_full_recording_round_trips(fmt, ext, tmp_path):
 
     from flir_cam_gui import savers
 
-    sidecar_path = Path(str(result["path"]) + ".json")
+    sidecar_path = savers.metadata_sidecar_path(result["path"])
     sidecar = json.loads(sidecar_path.read_text(encoding="utf-8"))
     assert sidecar["frame_metadata"]["rows"] == 16
     rows = savers.read_frame_table(savers.frame_table_path(sidecar_path))

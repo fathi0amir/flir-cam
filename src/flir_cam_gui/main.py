@@ -11,6 +11,7 @@ from pathlib import Path
 from typing import Optional
 
 from PyQt6.QtCore import Qt, QStandardPaths, QTimer, pyqtSlot
+from PyQt6.QtGui import QColor, QIcon, QPainter, QPen, QPixmap
 from PyQt6.QtWidgets import (QApplication, QCheckBox, QComboBox, QDockWidget,
                              QDoubleSpinBox, QFileDialog, QFormLayout, QGroupBox,
                              QHBoxLayout, QLabel, QLineEdit, QMainWindow, QMessageBox,
@@ -20,7 +21,7 @@ from PyQt6.QtWidgets import (QApplication, QCheckBox, QComboBox, QDockWidget,
 
 from .camera import DEMO_MODELS, PYSPIN_AVAILABLE, CameraLister, create_worker
 from .live_view import ORIENTATIONS, PALETTES, LiveViewWidget
-from .node_browser import NodeBrowser
+from .node_browser import FavoriteSettingsWidget, NodeBrowser
 from .savers import write_sidecar
 from . import frame_reader
 
@@ -30,6 +31,24 @@ APP_TITLE = "FLIR Spinnaker Camera GUI"
 #: camera's own rate; the GUI only ever paints the newest frame, so a slow
 #: repaint never stalls the UI event loop or backs frames up in a queue.
 DISPLAY_INTERVAL_MS = 33          # ~30 repaints/s
+
+
+def camera_icon() -> QIcon:
+    """Create the small camera mark used for the application icon."""
+    pixmap = QPixmap(64, 64)
+    pixmap.fill(Qt.GlobalColor.transparent)
+    painter = QPainter(pixmap)
+    painter.setRenderHint(QPainter.RenderHint.Antialiasing)
+    painter.setBrush(QColor("#2563eb"))
+    painter.setPen(QPen(QColor("#1e3a8a"), 3))
+    painter.drawRoundedRect(8, 20, 48, 32, 6, 6)
+    painter.drawRect(22, 13, 16, 9)
+    painter.setBrush(QColor("#dbeafe"))
+    painter.drawEllipse(21, 27, 22, 22)
+    painter.setBrush(QColor("#1e3a8a"))
+    painter.drawEllipse(28, 34, 8, 8)
+    painter.end()
+    return QIcon(pixmap)
 
 #: suffix appended to the typed file name for each save / sequence format.
 #: (.raw/.h5/... typed by the user is stripped first, so "stack.h5" never
@@ -69,6 +88,7 @@ class MainWindow(QMainWindow):
                  serial_default: Optional[str] = None):
         super().__init__()
         self.setWindowTitle(APP_TITLE)
+        self.setWindowIcon(camera_icon())
         self.resize(1500, 950)
 
         self.worker = None
@@ -158,9 +178,19 @@ class MainWindow(QMainWindow):
         split = QSplitter()
         v.addWidget(split, 1)
 
-        left = QTabWidget()
+        # Camera features tree on top, Favorite settings underneath: the
+        # favorites pane mirrors only the settings ticked in the tree.
+        left = QSplitter(Qt.Orientation.Vertical)
         self.browser = NodeBrowser()
-        left.addTab(self.browser, "Camera features")
+        left.addWidget(self.browser)
+        fav_grp = QGroupBox("Favorite settings")
+        fav_lay = QVBoxLayout(fav_grp)
+        fav_lay.setContentsMargins(4, 4, 4, 4)
+        self.favorites = FavoriteSettingsWidget()
+        fav_lay.addWidget(self.favorites)
+        left.addWidget(fav_grp)
+        left.setStretchFactor(0, 3)
+        left.setStretchFactor(1, 1)
         split.addWidget(left)
 
         # Live acquisition and saved-stack playback each own a viewer, so
@@ -427,6 +457,9 @@ class MainWindow(QMainWindow):
         self.browser.refresh_requested.connect(
             lambda: self.worker is not None and
             self.worker.submit({"action": "refresh_tree"}))
+        self.browser.favorites_changed.connect(self.favorites.set_favorites)
+        self.favorites.feature_write.connect(self._on_feature_write)
+        self.favorites.feature_execute.connect(self._on_feature_execute)
         self.live.crosshairMoved.connect(self._on_crosshair)
         self.reader_tab.status.connect(self.log_line)
         # contrast controls (display only)
@@ -544,6 +577,7 @@ class MainWindow(QMainWindow):
         self.worker.frameReady.connect(self._on_frame)
         self.worker.treeReady.connect(self._on_tree)
         self.worker.rowUpdated.connect(self.browser.row_updated)
+        self.worker.rowUpdated.connect(self.favorites.row_updated)
         self.worker.saveDone.connect(self._on_save_done)
         self.worker.stateChanged.connect(self._on_state)
         self.worker.error.connect(self._on_error)
@@ -1139,6 +1173,7 @@ def main():
     faulthandler.enable()
     app = QApplication(sys.argv)
     app.setApplicationName("flir-cam-gui")
+    app.setWindowIcon(camera_icon())
     win = MainWindow(demo_default=args.demo, model_default=args.model,
                       serial_default=args.serial)
     win.show()
